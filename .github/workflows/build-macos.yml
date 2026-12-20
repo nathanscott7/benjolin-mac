@@ -1,0 +1,42 @@
+name: Build macOS Benjolin App
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Benjolin.app & Benjolin.dmg
+        run: |
+          chmod +x scripts/build_app.sh
+          ./scripts/build_app.sh
+
+      - name: Upload Benjolin.dmg Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Benjolin-macOS
+          path: |
+            dist/Benjolin.dmg
+            dist/Benjolin.app
+
+      - name: Publish Benjolin.dmg Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Benjolin.dmg --clobber
+          else
+            gh release create "$TAG" dist/Benjolin.dmg \
+              --title "Benjolin for macOS ($TAG)" \
+              --notes "Native macOS Swift + CoreAudio + CoreMIDI emulation of Rob Hordijk's Benjolin synthesizer with Exact Preset Vault and automatic Alesis VI49 support. Open Benjolin.dmg and drag Benjolin.app to Applications (right-click -> Open on first launch if macOS Gatekeeper prompts for ad-hoc signed apps)."
+          fi
