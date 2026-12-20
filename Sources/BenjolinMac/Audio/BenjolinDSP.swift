@@ -106,6 +106,12 @@ final class BenjolinDSP: @unchecked Sendable {
     // Deterministic thermal seed for BP-SINE self-oscillation start
     private var seed: UInt32 = 0x5A3C19
 
+    // Preallocated scratch telemetry buffers owned by audio thread
+    var scopeWave = Array<Float>(repeating: 0, count: 256)
+    var scopeRung = Array<Float>(repeating: 0, count: 256)
+    var scopeTri1 = Array<Float>(repeating: 0, count: 256)
+    var scopeIdx: Int = 0
+
     init(sampleRate: Double = 48000.0) {
         self.sampleRate = max(8000.0, sampleRate)
         self.osRate = self.sampleRate * 2.0

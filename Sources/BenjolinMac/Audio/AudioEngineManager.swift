@@ -2,7 +2,7 @@ import AVFAudio
 import Foundation
 import os
 
-/// Snapshot sent from the audio thread to the SwiftUI layer at ~60 fps.
+/// Snapshot sent from the audio thread to the SwiftUI layer at ~30 fps.
 struct TelemetrySnapshot: Sendable {
     var wave: [Float]
     var rungler: [Float]
@@ -37,7 +37,6 @@ final class AudioSharedMailbox: @unchecked Sendable {
         var rungRing = Array<Float>(repeating: 0, count: 256)
         var tri1Ring = Array<Float>(repeating: 0, count: 256)
         var ringIndex: Int = 0
-        var decim: Int = 0
         var peak: Float = 0
         var reg = ShiftRegister8()
         var dacStep: Int = 2
@@ -81,10 +80,6 @@ final class AudioEngineManager: ObservableObject {
 
         let dspRef = self.dsp
         let boxRef = self.mailbox
-        var localWave = Array<Float>(repeating: 0, count: 256)
-        var localRung = Array<Float>(repeating: 0, count: 256)
-        var localTri1 = Array<Float>(repeating: 0, count: 256)
-        var localIdx = 0
 
         let node = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
             // Pull pending commands non-blockingly (trylock so real-time thread never stalls)
@@ -121,22 +116,25 @@ final class AudioEngineManager: ObservableObject {
                 if a > localPeak { localPeak = a }
 
                 if (i & 1) == 0 {
-                    localWave[localIdx] = sample
-                    localRung[localIdx] = Float(dspRef.runglerCV)
-                    localTri1[localIdx] = Float(dspRef.tri1)
-                    localIdx = (localIdx + 1) & 255
+                    let idx = dspRef.scopeIdx
+                    dspRef.scopeWave[idx] = sample
+                    dspRef.scopeRung[idx] = Float(dspRef.runglerCV)
+                    dspRef.scopeTri1[idx] = Float(dspRef.tri1)
+                    dspRef.scopeIdx = (idx + 1) & 255
                 }
             }
+
+            let peakSnapshot = localPeak
 
             // Single non-blocking telemetry handoff per render buffer
             boxRef.lock.withLockIfAvailable { st in
                 for k in 0..<256 {
-                    st.waveRing[k] = localWave[k]
-                    st.rungRing[k] = localRung[k]
-                    st.tri1Ring[k] = localTri1[k]
+                    st.waveRing[k] = dspRef.scopeWave[k]
+                    st.rungRing[k] = dspRef.scopeRung[k]
+                    st.tri1Ring[k] = dspRef.scopeTri1[k]
                 }
-                st.ringIndex = localIdx
-                if localPeak > st.peak { st.peak = localPeak }
+                st.ringIndex = dspRef.scopeIdx
+                if peakSnapshot > st.peak { st.peak = peakSnapshot }
                 st.reg = dspRef.reg
                 st.dacStep = dspRef.dacStep
                 st.phase1 = dspRef.phase1
@@ -177,19 +175,19 @@ final class AudioEngineManager: ObservableObject {
     }
 
     func updateParams(_ params: BenjolinParams, snap: Bool = false) {
+        let running = isRunning
         mailbox.lock.withLock { st in
             st.params = params
             st.paramsDirty = true
             st.snapParams = st.snapParams || snap
-            if !isRunning {
-                // Keep offline DAC display updated even in standby
+            if !running {
                 let bA = params.dacTaps == 0 ? st.reg.b5 : st.reg.b1
                 let bB = params.dacTaps == 0 ? st.reg.b6 : st.reg.b3
                 let bC = params.dacTaps == 0 ? st.reg.b7 : st.reg.b6
                 st.dacStep = bA + (bB << 1) + (bC << 2)
             }
         }
-        if !isRunning {
+        if !running {
             refreshTelemetry()
         }
     }
@@ -211,9 +209,10 @@ final class AudioEngineManager: ObservableObject {
 
     func toggleShiftRegisterBit(_ index: Int) {
         guard index >= 0 && index < 8 else { return }
+        let running = isRunning
         mailbox.lock.withLock { st in
             st.pendingBitToggleMask ^= UInt8(1 << index)
-            if !isRunning {
+            if !running {
                 st.reg[index] = st.reg[index] == 0 ? 1 : 0
                 let bA = st.params.dacTaps == 0 ? st.reg.b5 : st.reg.b1
                 let bB = st.params.dacTaps == 0 ? st.reg.b6 : st.reg.b3
@@ -244,6 +243,7 @@ final class AudioEngineManager: ObservableObject {
     }
 
     private func refreshTelemetry() {
+        let running = isRunning
         let snap: TelemetrySnapshot = mailbox.lock.withLock { st in
             var w = Array<Float>(repeating: 0, count: 256)
             var r = Array<Float>(repeating: 0, count: 256)
@@ -269,7 +269,7 @@ final class AudioEngineManager: ObservableObject {
                 tri1: t,
                 reg: st.reg.toArray(),
                 dacStep: st.dacStep,
-                peak: isRunning ? pk : 0,
+                peak: running ? pk : 0,
                 seedState: seed
             )
         }
